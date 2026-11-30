@@ -2746,7 +2746,7 @@ as an org-jira project file or not."
                 org-ids)))))
 
 (defun org-jira-refresh-issues-in-buffer ()
-  "Iterate across all level 1-2 headings in current buffer, refreshing on issue :ID:.
+  "Refresh issues in place across all level 1-2 headings in the current buffer.
 Where issue-id will be something such as \"EX-22\"."
   (interactive)
   (save-excursion
@@ -2807,9 +2807,12 @@ Where issue-id will be something such as \"EX-22\"."
           org-jira--render-issues-from-issue-list))))
 
 (defun org-jira--refresh-issue-by-id (issue-id)
-  "Refresh issue from jira to org using ISSUE-ID."
-  (ensure-on-issue-id issue-id
-    (org-jira--refresh-issue issue-id)))
+  "Refresh ISSUE-ID from Jira in the current buffer."
+  (org-jira-freeze-ui
+    (let ((position (org-find-entry-with-id issue-id)))
+      (unless position (error "Issue %s not found!" issue-id))
+      (goto-char position)
+      (org-jira-refresh-issue))))
 
 (defvar org-jira-fields-values-history nil)
 ;;;###autoload
