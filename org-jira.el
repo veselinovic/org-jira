@@ -2374,11 +2374,11 @@ Enter a feature issue key, or leave the input blank to clear the link."
 
 ;;;###autoload
 (defun org-jira-update-issue-sprint ()
-  "Choose a board and sprint for the enclosing issue in Jira and Org."
+  "Choose a board and active or future sprint for the issue in Jira and Org."
   (interactive)
   (ensure-on-issue
     (let* ((board (org-jira-read-board))
-           (sprint (org-jira-read-sprint (cdr board))))
+           (sprint (org-jira-read-sprint (cdr board) "active,future")))
       (unless (and sprint (integerp (cdr sprint)))
         (user-error "Choose a sprint"))
       (org-jira--update-issue-property
@@ -2413,10 +2413,13 @@ Enter a feature issue key, or leave the input blank to clear the link."
                            (car org-jira-boards-read-history))))
     (assoc board-name boards-alist)))
 
-(defun org-jira-read-sprint (board)
-  "Read sprint name. Returns cons pair (name . integer-id)"
+(defun org-jira-read-sprint (board &optional states)
+  "Read a sprint from BOARD, returning a cons pair (name . integer-id).
+STATES optionally restricts the sprint states fetched from Jira."
   (let* ((sprints-alist
-	  (jiralib-make-assoc-list (append (alist-get 'values (jiralib-get-board-sprints board)) nil) 'name 'id))
+          (jiralib-make-assoc-list
+           (append (alist-get 'values (jiralib-get-board-sprints board states)) nil)
+           'name 'id))
 	  (sprint-name
 	   (completing-read "Sprints: " sprints-alist
 			    nil t nil

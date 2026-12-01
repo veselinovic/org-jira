@@ -452,7 +452,13 @@ request.el, so if at all possible, it should be avoided."
 				   (format "rest/agile/1.0/board/%d/issue" (car params))
 				   'issues
 				   (cdr params)))
-      (getSprintsFromBoard  (jiralib--rest-call-it (format "/rest/agile/1.0/board/%s/sprint"  (car params))))
+      (getSprintsFromBoard
+       (jiralib--rest-call-it
+        (format "/rest/agile/1.0/board/%s/sprint" (car params))
+        :params (append `((startAt . ,(or (nth 2 params) 0))
+                          (maxResults . ,jiralib-agile-page-size))
+                        (when (cadr params)
+                          `((state . ,(cadr params)))))))
       (getIssuesFromSprint  (apply 'jiralib--agile-call-it
 				   (format "rest/agile/1.0/sprint/%d/issue" (car params))
 				   'issues
@@ -1214,9 +1220,24 @@ Auxiliary Notes:
   "Return list of jira boards"
   (jiralib-call "getBoards" nil))
 
-(defun jiralib-get-board-sprints (id)
-  "Return list of jira sprints in the specified jira board"
-  (jiralib-call "getSprintsFromBoard" nil id))
+(defun jiralib-get-board-sprints (id &optional states)
+  "Return a response containing all sprints for Jira board ID.
+The `values' entry contains the sprints from every page.
+STATES is an optional comma-separated filter, such as \"active,future\".
+When STATES is nil, retrieve sprints in all states."
+  (let ((start-at 0) sprints more)
+    (while
+        (progn
+          (let* ((page (jiralib-call "getSprintsFromBoard" nil id states start-at))
+                 (values (alist-get 'values page)))
+            (setq sprints (append sprints (append values nil))
+                  more (not (eq (alist-get 'isLast page) t)))
+            (when more
+              (unless (> (length values) 0)
+                (error "Invalid Jira sprint pagination: %S" page))
+              (setq start-at (+ start-at (length values)))))
+          more))
+    `((values . ,(vconcat sprints)))))
 
 (defun jiralib-get-sprint-issues (id &rest params)
   "Return list of issues in the specified sprint"

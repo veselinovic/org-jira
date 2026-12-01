@@ -163,7 +163,8 @@ Use these commands from an issue heading or any of its child headings:
   property drawer and sync to Jira. Empty input clears all labels.
 - `M-x org-jira-update-issue-feature-link` (`C-c iF`): enter a feature issue
   key, or leave blank to clear the link.
-- `M-x org-jira-update-issue-sprint` (`C-c iS`): choose a board, then a sprint.
+- `M-x org-jira-update-issue-sprint` (`C-c iS`): choose a board, then an active
+  or future sprint. Fetches all available sprints in those states.
 
 Comments and descriptions accept Org formatting when you create or update them:
 
