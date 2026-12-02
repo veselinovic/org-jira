@@ -259,5 +259,32 @@
       (funcall completion :data '((isLast . t) (values . [((id . 7))])))
       (should (equal completed '((isLast . t) (values . [((id . 7))])))))))
 
+(ert-deftest jiralib-progress-workflow-action-sends-worklog-as-update-test ()
+  (let ((jiralib-token t)
+        (jiralib-use-restapi t)
+        sent)
+    (cl-letf (((symbol-function 'jiralib--rest-call-it)
+               (lambda (_path &rest args)
+                 (setq sent (json-read-from-string (plist-get args :data)))
+                 nil)))
+      (jiralib-progress-workflow-action
+       "CDC-1" "761"
+       '((resolution (name . "Done")) (worklog (name . "1m"))))
+      (should (equal (alist-get 'transition sent) '((id . "761"))))
+      (should (equal (alist-get 'fields sent) '((resolution (name . "Done")))))
+      (should (equal (alist-get 'update sent)
+                     '((worklog . [((add (timeSpent . "1m")))])))))))
+
+(ert-deftest jiralib-progress-workflow-action-omits-empty-sections-test ()
+  (let ((jiralib-token t)
+        (jiralib-use-restapi t)
+        sent)
+    (cl-letf (((symbol-function 'jiralib--rest-call-it)
+               (lambda (_path &rest args)
+                 (setq sent (json-read-from-string (plist-get args :data)))
+                 nil)))
+      (jiralib-progress-workflow-action "CDC-1" "761" nil)
+      (should (equal sent '((transition (id . "761"))))))))
+
 (provide 'jiralib-t)
 ;;; jiralib-t.el ends here

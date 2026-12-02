@@ -494,7 +494,7 @@ request.el, so if at all possible, it should be avoided."
       (progressWorkflowAction (jiralib--rest-call-it
                                 (format "/rest/api/2/issue/%s/transitions" (car params))
                                 :type "POST"
-                                :data (json-encode `(,(car (cadr params)) ,(car (nth 2 params))))))
+                                :data (json-encode (cons (car (cadr params)) (nth 2 params)))))
       (getUsers
        (jiralib--rest-call-it (format "/rest/api/2/user/assignable/search?project=%s&maxResults=10000" (car params))
                               :type "GET"))
@@ -853,6 +853,20 @@ Possible side-effects:
      (jiralib-get-fields-for-action-with-cache issue-key action-id)
      'id 'name)))
 
+(defun jiralib--transition-body (params)
+  "Split transition PARAMS into Jira's `fields' and `update' sections.
+PARAMS is a list of (FIELD-KEY (name . VALUE)) entries.  Jira refuses
+to set a worklog directly, so worklog entries become an `add' operation
+under `update'.  Empty sections are left out."
+  (let (fields update)
+    (dolist (param params)
+      (if (eq (car param) 'worklog)
+          (push `(worklog . [((add (timeSpent . ,(cdr (assoc 'name (cdr param))))))])
+                update)
+        (push param fields)))
+    (append (when fields `((fields . ,(nreverse fields))))
+            (when update `((update . ,(nreverse update)))))))
+
 (defun jiralib-progress-workflow-action (issue-key action-id params &optional callback)
   "Progress issue with ISSUE-KEY to action ACTION-ID, and provide the needed PARAMS.
 
@@ -860,7 +874,7 @@ When CALLBACK is present, this will run async."
   (if jiralib-use-restapi
       (jiralib-call "progressWorkflowAction"
                     callback issue-key `((transition (id . ,action-id)))
-                    `((fields . ,params)))
+                    (jiralib--transition-body params))
     (jiralib-call "progressWorkflowAction"
                   callback issue-key action-id (jiralib-make-remote-field-values params))))
 
