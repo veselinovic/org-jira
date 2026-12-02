@@ -141,6 +141,10 @@ The command also prompts for **Security Service** and **Company** when
 those fields are available on the selected project's issue creation screen.
 It discovers their field IDs and allowed choices from Jira. Multiple-choice
 fields accept comma-separated selections; optional fields can be left blank.
+It then asks for an optional feature issue key (leave blank for none) and a
+board and active or future sprint (choose `No sprint` to skip). These are set
+on the issue right after creation; if that fails, the issue is still created
+and a message names what went wrong.
 After creation, the heading is updated in place with the Jira link and
 properties, preserving its level, local metadata, tags, and child notes.
 If creation fails, the original TODO stays intact.

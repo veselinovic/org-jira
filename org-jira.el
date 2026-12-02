@@ -2252,6 +2252,25 @@ Use Org's syntax tree to keep literal code and link targets intact."
             (insert markup (if newline "\n" ""))))))
     (buffer-string)))
 
+(defun org-jira--set-created-issue-links (issue feature sprint)
+  "Set FEATURE key and SPRINT (name . id) on the newly created ISSUE.
+Return ISSUE refreshed from Jira.  These fields are often missing from
+the create screen, so set them by editing the issue.  The issue already
+exists, so report a failure instead of signaling it."
+  (let ((fields (append (when feature `((,org-jira-feature-link-field . ,feature)))
+                        (when sprint `((,org-jira-sprint-field . ,(cdr sprint))))))
+        (key (oref issue issue-id)))
+    (if (not fields)
+        issue
+      (condition-case err
+          (progn
+            (jiralib-update-issue key fields)
+            (org-jira-sdk-create-issue-from-data (jiralib-get-issue key)))
+        (error
+         (message "Created %s, but setting its feature link or sprint failed: %s"
+                  key (error-message-string err))
+         issue)))))
+
 ;;;###autoload
 (defun org-jira-todo-to-jira ()
   "Create a Jira ticket from the current TODO and update it in place."
@@ -2287,8 +2306,12 @@ Use Org's syntax tree to keep literal code and link targets intact."
             project type (org-link-display-format (org-get-heading t t))
             (org-jira--org-to-jira description)
             nil '("Security Service" "Company")))
+          (feature (org-jira--read-feature-link
+                    "Feature issue key (blank for none): "))
+          (sprint (org-jira--read-optional-sprint))
           (issue (org-jira-sdk-create-issue-from-data
                   (jiralib-create-issue ticket-struct))))
+     (setq issue (org-jira--set-created-issue-links issue feature sprint))
      ;; Only edit the source after creation and hydration succeed.  Keep
      ;; its heading level, local metadata, and children when rendering.
      (goto-char (point-min))
@@ -2362,15 +2385,30 @@ after Jira confirms success, even if the user has switched buffers."
 Enter a feature issue key, or leave the input blank to clear the link."
   (interactive)
   (ensure-on-issue
-    (let ((feature (org-trim
-                    (read-string "Feature issue key (blank to clear): "
-                                 (org-jira-get-issue-val-from-org 'feature-link)))))
-      (unless (or (string= feature "")
-                  (string-match-p (concat "\\`" (jiralib-get-issue-regexp) "\\'") feature))
-        (user-error "Enter a Jira issue key"))
+    (let ((feature (org-jira--read-feature-link
+                    "Feature issue key (blank to clear): "
+                    (org-jira-get-issue-val-from-org 'feature-link))))
       (org-jira--update-issue-property
-       "feature-link" org-jira-feature-link-field
-       (unless (string= feature "") feature) feature))))
+       "feature-link" org-jira-feature-link-field feature (or feature "")))))
+
+(defun org-jira--read-feature-link (prompt &optional initial)
+  "Read a feature issue key with PROMPT and INITIAL input.
+Return the key, or nil when the input is blank."
+  (let ((feature (org-trim (read-string prompt initial))))
+    (unless (or (string= feature "")
+                (string-match-p (concat "\\`" (jiralib-get-issue-regexp) "\\'") feature))
+      (user-error "Enter a Jira issue key"))
+    (unless (string= feature "") feature)))
+
+(defun org-jira--read-optional-sprint ()
+  "Read an optional board and active or future sprint.
+Return a cons pair (name . integer-id), or nil when no board is chosen."
+  (let ((board (org-jira-read-board t)))
+    (when board
+      (let ((sprint (org-jira-read-sprint (cdr board) "active,future")))
+        (unless (and sprint (integerp (cdr sprint)))
+          (user-error "Choose a sprint"))
+        sprint))))
 
 ;;;###autoload
 (defun org-jira-update-issue-sprint ()
@@ -2402,15 +2440,24 @@ Enter a feature issue key, or leave the input blank to clear the link."
    'org-jira-project-read-history
    (car org-jira-project-read-history)))
 
-(defun org-jira-read-board ()
-  "Read board name. Returns cons pair (name . integer-id)"
+(defconst org-jira--no-sprint-choice "No sprint"
+  "Board choice that skips sprint selection.")
+
+(defun org-jira-read-board (&optional allow-none)
+  "Read board name. Returns cons pair (name . integer-id).
+When ALLOW-NONE is non-nil, offer and default to a choice that returns nil."
   (let* ((boards-alist
           (jiralib-make-assoc-list (jiralib-get-boards) 'name 'id))
          (board-name
-          (completing-read "Boards: "  boards-alist
+          (completing-read "Boards: "
+                           (if allow-none
+                               (cons org-jira--no-sprint-choice (mapcar #'car boards-alist))
+                             boards-alist)
                            nil  t  nil
                            'org-jira-boards-read-history
-                           (car org-jira-boards-read-history))))
+                           (if allow-none
+                               org-jira--no-sprint-choice
+                             (car org-jira-boards-read-history)))))
     (assoc board-name boards-alist)))
 
 (defun org-jira-read-sprint (board &optional states)
@@ -2447,16 +2494,18 @@ STATES optionally restricts the sprint states fetched from Jira."
         (push component components)))
     (nreverse components)))
 
-(defun org-jira-read-priority ()
-  "Read priority name."
-  (completing-read
-   "Priority: "
-   (mapcar 'cdr (jiralib-get-priorities))
-   nil
-   t
-   nil
-   'org-jira-priority-read-history
-   (car org-jira-priority-read-history)))
+(defun org-jira-read-priority (&optional priorities)
+  "Read a priority name from PRIORITIES, an alist of (ID . NAME).
+PRIORITIES defaults to every priority defined in Jira."
+  (let ((names (mapcar #'cdr (or priorities (jiralib-get-priorities)))))
+    (completing-read
+     "Priority: "
+     names
+     nil
+     t
+     nil
+     'org-jira-priority-read-history
+     (car (member (car org-jira-priority-read-history) names)))))
 
 (defun org-jira-read-issue-type (&optional project)
   "Read issue type name.  PROJECT is the optional project key."
@@ -2522,6 +2571,20 @@ STATES optionally restricts the sprint states fetched from Jira."
       (user-error "%s is required" name))
     value))
 
+(defun org-jira--read-create-priority (metadata)
+  "Read a priority ID allowed by creation METADATA.
+Return nil without prompting when the create screen has no priority
+field, since Jira rejects fields that are not on the screen."
+  (let ((field (cl-find "priority" metadata
+                        :key (lambda (field) (alist-get 'fieldId field))
+                        :test #'equal)))
+    (when field
+      (let ((priorities (mapcar (lambda (value)
+                                  (cons (alist-get 'id value) (alist-get 'name value)))
+                                (alist-get 'allowedValues field))))
+        (car (rassoc (org-jira-read-priority priorities)
+                     (or priorities (jiralib-get-priorities))))))))
+
 (defun org-jira-get-issue-struct (project type summary description &optional parent-id field-names)
   "Create an issue struct for PROJECT, of TYPE, with SUMMARY and DESCRIPTION.
 PARENT-ID identifies the parent of a subtask.  FIELD-NAMES lists additional
@@ -2531,24 +2594,28 @@ creation field names to prompt for when available for this project and type."
           (equal summary ""))
       (error "Must provide all information!"))
   (let* ((project-components (jiralib-get-components project))
+         (type-id (car (rassoc type (if (and (boundp 'parent-id) parent-id)
+                                        (jiralib-get-subtask-types)
+                                      (jiralib-get-issue-types-by-project project)))))
+         ;; Creation metadata lists only the fields and values this
+         ;; project and issue type accept.
+         (metadata (jiralib-call "getCreateFields" nil project type-id))
          (jira-users (org-jira-get-assignable-users project))
          (user (completing-read "Assignee: " (mapcar 'car jira-users)))
-         (priority (car (rassoc (org-jira-read-priority) (jiralib-get-priorities))))
+         (priority (org-jira--read-create-priority metadata))
          (labels (org-jira-read-labels))
          (components (when project-components (org-jira-read-components project)))
          (ticket-struct
           `((fields
              (project (key . ,project))
              (parent (key . ,parent-id))
-             (issuetype (id . ,(car (rassoc type (if (and (boundp 'parent-id) parent-id)
-                                                     (jiralib-get-subtask-types)
-                                                   (jiralib-get-issue-types-by-project project))))))
+             (issuetype (id . ,type-id))
              (summary . ,(format "%s%s" summary
                                  (if (and (boundp 'parent-id) parent-id)
                                      (format " (subtask of [jira:%s])" parent-id)
                                    "")))
              (description . ,description)
-             (priority (id . ,priority))
+             ,@(when priority `((priority (id . ,priority))))
              (labels . ,labels)
              (components . ,(vconcat
                              (mapcar (lambda (name)
@@ -2557,19 +2624,15 @@ creation field names to prompt for when available for this project and type."
              ;; The identifier should be nil when Unassigned.
              (assignee (,(jiralib--user-identifier-field)
                         . ,(or (cdr (assoc user jira-users)) nil)))))))
-    (when field-names
-      (let ((metadata (jiralib-call "getCreateFields" nil project
-                                   (alist-get 'id (alist-get 'issuetype
-                                                            (alist-get 'fields ticket-struct))))))
-        (dolist (name field-names)
-          (let ((field (cl-find name metadata :key (lambda (field) (alist-get 'name field))
-                                :test #'string-equal)))
-            (when field
-              (let ((value (org-jira--read-create-field field)))
-                (when value
-                  (setf (alist-get (intern (alist-get 'fieldId field))
-                                   (alist-get 'fields ticket-struct))
-                        value))))))))
+    (dolist (name field-names)
+      (let ((field (cl-find name metadata :key (lambda (field) (alist-get 'name field))
+                            :test #'string-equal)))
+        (when field
+          (let ((value (org-jira--read-create-field field)))
+            (when value
+              (setf (alist-get (intern (alist-get 'fieldId field))
+                               (alist-get 'fields ticket-struct))
+                    value))))))
     ticket-struct))
 
 ;;;###autoload
