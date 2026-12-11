@@ -1752,11 +1752,14 @@ Expects input in format such as: [2017-04-05 Wed 01:00]--[2017-04-05 Wed 01:46] 
                 (goto-char duplicate)
                 (delete-region duplicate
                                (save-excursion (org-end-of-subtree t t) (point))))
+              ;; Remove the old copy without narrowing to it, so the comment
+              ;; is re-appended below and the rendered order follows the
+              ;; order of the fetched comments.
               (when (and position (>= position (point-min))
                          (<= position (point-max)))
                 (goto-char position)
-                (org-narrow-to-subtree)
-                (delete-region (point-min) (point-max)))
+                (delete-region position
+                               (save-excursion (org-end-of-subtree t t) (point))))
               (goto-char (point-max))
               (unless (looking-at "^")
                 (insert "\n"))
