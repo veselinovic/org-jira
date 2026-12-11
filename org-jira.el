@@ -2382,14 +2382,84 @@ after Jira confirms success, even if the user has switched buffers."
 ;;;###autoload
 (defun org-jira-update-issue-feature-link ()
   "Set the enclosing issue's feature link in Jira and Org.
-Enter a feature issue key, or leave the input blank to clear the link."
+Ask for a project and component, then choose one of its open feature
+issues (see `org-jira-feature-issue-types').  A key can also be typed
+directly; leave the input blank to clear the link."
   (interactive)
   (ensure-on-issue
-    (let ((feature (org-jira--read-feature-link
-                    "Feature issue key (blank to clear): "
+    (let ((feature (org-jira--read-feature-from-project
+                    "Feature (blank to clear): "
                     (org-jira-get-issue-val-from-org 'feature-link))))
       (org-jira--update-issue-property
        "feature-link" org-jira-feature-link-field feature (or feature "")))))
+
+(defcustom org-jira-feature-issue-types '("Feature")
+  "Issue types offered when choosing a feature link."
+  :type '(repeat string)
+  :group 'org-jira)
+
+(defconst org-jira--all-components-choice "All components"
+  "Component choice that does not restrict the feature search.")
+
+(defun org-jira--read-feature-component (project)
+  "Read one component of PROJECT, or nil for all components."
+  (let ((component
+         (completing-read
+          "Component: "
+          (cons org-jira--all-components-choice
+                (mapcar #'cdr (jiralib-get-components project)))
+          nil t nil 'org-jira-components-read-history
+          org-jira--all-components-choice)))
+    (unless (member component (list "" org-jira--all-components-choice))
+      component)))
+
+(defun org-jira--jql-quote (value)
+  "Return VALUE as a quoted JQL string."
+  (format "\"%s\""
+          (replace-regexp-in-string "[\"\\]" "\\\\\\&" value)))
+
+(defun org-jira--feature-issue-type-ids (project)
+  "Return the IDs of PROJECT's issue types in `org-jira-feature-issue-types'.
+JQL does not always accept the type names the API reports, so search by ID."
+  (or (delq nil (mapcar (lambda (type)
+                          (when (member (cdr type) org-jira-feature-issue-types)
+                            (format "%s" (car type))))
+                        (jiralib-get-issue-types-by-project project)))
+      (user-error "Project %s has none of the issue types %s"
+                  project (mapconcat #'identity org-jira-feature-issue-types ", "))))
+
+(defun org-jira--feature-candidates (project component)
+  "Return (KEY . SUMMARY) for not done features in PROJECT and COMPONENT.
+COMPONENT nil searches the whole project."
+  (let ((jql (concat
+              "project = " (org-jira--jql-quote project)
+              (when component
+                (concat " AND component = " (org-jira--jql-quote component)))
+              (when org-jira-feature-issue-types
+                (concat " AND issuetype in ("
+                        (mapconcat #'identity
+                                   (org-jira--feature-issue-type-ids project) ", ")
+                        ")"))
+              " AND statusCategory != Done ORDER BY key DESC")))
+    (mapcar (lambda (issue)
+              (cons (org-jira-find-value issue 'key)
+                    (or (org-jira-find-value issue 'fields 'summary) "")))
+            (jiralib-do-jql-search jql 1000))))
+
+(defun org-jira--read-feature-from-project (prompt &optional initial)
+  "Read a feature key with PROMPT, offering not done features of a project.
+Ask for the project and component first.  INITIAL is the initial input.
+Return the key, or nil when the input is blank."
+  (let* ((project (org-jira-read-project))
+         (component (org-jira--read-feature-component project))
+         (candidates (org-jira--feature-candidates project component))
+         (choices (mapcar (lambda (c) (concat (car c) "  " (cdr c))) candidates))
+         (input (org-trim (completing-read prompt choices nil nil initial)))
+         (feature (car (split-string input))))
+    (cond ((null feature) nil)
+          ((string-match-p (concat "\\`" (jiralib-get-issue-regexp) "\\'") feature)
+           (upcase feature))
+          (t (user-error "Enter a Jira issue key")))))
 
 (defun org-jira--read-feature-link (prompt &optional initial)
   "Read a feature issue key with PROMPT and INITIAL input.
