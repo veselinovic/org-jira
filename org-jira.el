@@ -1449,43 +1449,48 @@ ISSUES is a list of `org-jira-sdk-issue' records."
   (let* ((issue-id (org-jira-get-from-org 'issue 'key)) ; Really the key
          (filename (org-jira-filename))
          (comment-id (org-jira-get-from-org 'comment 'id))
-         (comment (org-jira--org-to-jira (org-jira-get-comment-body comment-id))))
-    (let ((issue-id issue-id)
-          (filename filename)
-          (source-buffer (current-buffer)))
-      (let ((callback-edit
-             (cl-function
-              (lambda (&key _data &allow-other-keys)
-                (if (buffer-live-p source-buffer)
-                    (with-current-buffer source-buffer
-                      (ensure-on-issue-id-with-filename
-                          issue-id filename
-                          (org-jira-update-comments-for-current-issue)))
-                  (ensure-on-issue-id-with-filename
-                      issue-id filename
-                      (org-jira-update-comments-for-current-issue))))))
-            (callback-add
-             (cl-function
-              (lambda (&key _data &allow-other-keys)
-                (if (buffer-live-p source-buffer)
-                    (with-current-buffer source-buffer
-                      (ensure-on-issue-id-with-filename
-                          issue-id filename
-                          ;; @TODO :optim: Has to be a better way to do this
-                          ;; than delete region (like update the unmarked
-                          ;; one)
-                          (org-jira-delete-current-comment)
-                          (org-jira-update-comments-for-current-issue)))
-                  (ensure-on-issue-id-with-filename
-                      issue-id filename
-                      ;; @TODO :optim: Has to be a better way to do this
-                      ;; than delete region (like update the unmarked
-                      ;; one)
-                      (org-jira-delete-current-comment)
-                      (org-jira-update-comments-for-current-issue)))))))
-        (if comment-id
-            (jiralib-edit-comment issue-id comment-id comment callback-edit)
-          (jiralib-add-comment issue-id comment callback-add))))))
+         ;; A draft comment has an empty :ID: property.
+         (comment-id (org-string-nw-p comment-id))
+         (comment (org-jira--org-to-jira (org-jira-get-comment-body comment-id)))
+         ;; Remember where the comment heading is, so the callback for a new
+         ;; comment can remove the unsynced draft before re-rendering it.
+         (comment-marker (ensure-on-comment (point-marker)))
+         (source-buffer (current-buffer))
+         (refresh
+          (lambda ()
+            (if (buffer-live-p source-buffer)
+                (with-current-buffer source-buffer
+                  (ensure-on-issue-id-with-filename issue-id filename
+                    (org-jira-update-comments-for-current-issue)))
+              (ensure-on-issue-id-with-filename issue-id filename
+                (org-jira-update-comments-for-current-issue))))))
+    (if comment-id
+        (jiralib-edit-comment
+         issue-id comment-id comment
+         (cl-function
+          (lambda (&key _data &allow-other-keys)
+            (set-marker comment-marker nil)
+            (funcall refresh))))
+      (jiralib-add-comment
+       issue-id comment
+       (cl-function
+        ;; jiralib runs this on errors too, so only touch the draft when
+        ;; Jira returned the created comment.
+        (lambda (&key data &allow-other-keys)
+          (let ((new-id (and (consp data) (alist-get 'id data))))
+            (if (not new-id)
+                (message "Adding comment to %s failed; the draft was kept" issue-id)
+              ;; Give the draft its Jira ID so the refresh replaces it in place.
+              (when (marker-buffer comment-marker)
+                (with-current-buffer (marker-buffer comment-marker)
+                  (save-excursion
+                    (save-restriction
+                      (widen)
+                      (goto-char comment-marker)
+                      (org-back-to-heading t)
+                      (org-jira-entry-put (point) "ID" (format "%s" new-id))))))
+              (funcall refresh)))
+          (set-marker comment-marker nil)))))))
 
 (defun org-jira-add-comment (issue-id filename comment)
   "For ISSUE-ID in FILENAME, add a new COMMENT string to the issue region."
